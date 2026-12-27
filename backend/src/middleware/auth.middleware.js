@@ -2,15 +2,14 @@ import jwt from "jsonwebtoken";
 import pool from "../config/db.js";
 
 export const authenticate = async (req, res, next) => {
-    const authHeader = req.headers.authorization;
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
 
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    if (!token) {
         return res.status(401).json({
             message: "Authentication required"
         });
     }
 
-    const token = authHeader.split(" ")[1];
 
     let decoded;
 
@@ -22,6 +21,10 @@ export const authenticate = async (req, res, next) => {
         return res.status(401).json({
             message: "Invalid or expired token"
         });
+    }
+
+    if (typeof decoded?.sub !== "string" || !/^[1-9]\d{0,9}$/.test(decoded.sub) || Number(decoded.sub) > 2_147_483_647) {
+        return res.status(401).json({ message: "Invalid or expired token" });
     }
 
     try {
@@ -57,6 +60,14 @@ export const requireAdmin = (req, res, next) => {
         return res.status(403).json({
             message: "Admin access required"
         });
+    }
+
+    next();
+};
+
+export const requireFan = (req, res, next) => {
+    if (req.user?.role !== "fan") {
+        return res.status(403).json({ message: "Fan access required" });
     }
 
     next();

@@ -11,8 +11,8 @@ router.post("/signup", async (req, res) => {
 
         // 1. Validate input
         if (
-            typeof name !== "string" || !name.trim() ||
-            typeof email !== "string" || !email.trim() ||
+            typeof name !== "string" || !name.trim() || name.trim().length > 100 ||
+            typeof email !== "string" || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
             typeof password !== "string" ||
             password.length < 8 ||
             Buffer.byteLength(password, "utf8") > 72
