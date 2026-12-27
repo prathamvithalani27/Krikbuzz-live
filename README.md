@@ -1,5 +1,7 @@
 # Krikbuzz Live
 
+**[Live Demo](https://krikbuzz-live-et7j.onrender.com/)**
+
 Krikbuzz Live is a cricket match centre with a live scorecard, fan predictions, rankings, moderated chat and match Q&A. It plays an **original scripted cricket match** that loops continuously while the backend is running. PostgreSQL stores each delivery and the demo's progress.
 
 Guests can follow the score, read commentary and chat, and view rankings. Signed-in fans can predict over totals, post messages, and ask about current match facts. Admins can advance the demo by one delivery.
