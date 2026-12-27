@@ -18,7 +18,7 @@ try {
     const { rows: missing } = await pool.query(
         `SELECT name FROM unnest($1::text[]) AS t(name)
          WHERE to_regclass('public.' || name) IS NULL`,
-        [["users", "matches", "balls", "predictions"]]
+        [["users", "matches", "balls", "predictions", "chat_messages"]]
     );
     if (missing.length) {
         console.error(`Missing database tables: ${missing.map(row => row.name).join(", ")}. Follow the migration instructions.`);

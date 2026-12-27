@@ -4,16 +4,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import authRoutes from "./routes/auth.routes.js";
+import { createFanRoutes } from "./routes/fan.routes.js";
 import matchRoutes from "./routes/match.routes.js";
+import { createAiService } from "./services/ai.service.js";
+import { startCommentary } from "./services/commentary.service.js";
 import { attachWebSockets } from "./websocket.js";
 
 const frontendDirectory = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
-export function createHttpServer() {
+export function createHttpServer({ ai = createAiService(), now } = {}) {
     const app = express();
+    const fanRoutes = createFanRoutes(ai, now);
     app.use(express.json());
     app.use("/api/auth", authRoutes);
     app.use("/api/matches", matchRoutes);
+    app.use("/api/matches", fanRoutes.router);
 
     app.get("/api/health", (req, res) => {
         res.json({ status: "ok" });
@@ -42,9 +47,19 @@ export function createHttpServer() {
 
     const server = createServer(app);
     const stopWebSockets = attachWebSockets(server);
+    let stopCommentary;
     let shutdown;
+    function stopBackgroundWork() {
+        fanRoutes.close();
+        stopCommentary?.();
+    }
+    server.once("close", stopBackgroundWork);
+    if (ai.enabled) {
+        server.once("listening", () => { stopCommentary = startCommentary(ai); });
+    }
     server.shutdown = () => {
         if (!shutdown) {
+            stopBackgroundWork();
             stopWebSockets();
             shutdown = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         }
