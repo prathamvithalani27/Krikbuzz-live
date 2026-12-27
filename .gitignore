@@ -12,3 +12,23 @@ build/
 
 # Log files
 *.log
+
+# Only the final project README is tracked
+[Rr][Ee][Aa][Dd][Mm][Ee]*
+!/README.md
+
+# Local development notes
+/INTERVIEW_PREP.md
+/AUDIT_REPORT.md
+/NOTES.md
+/DEVELOPMENT_NOTES.md
+/development-notes.md
+/development-notes/
+/.audit-local/
+/supabase/.temp/
+
+# Screenshots and browser test artifacts
+screenshots/
+test-results/
+playwright-report/
+blob-report/
