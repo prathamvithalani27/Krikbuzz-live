@@ -117,7 +117,7 @@ test("shared minute limits reserve capacity for moderation and Ask", async () =>
         }
     });
     for (let i = 0; i < 3; i++) await ai.generateCommentary({});
-    await assert.rejects(ai.generateCommentary({}), { code: "interactive_quota_reserved" });
+    await assert.rejects(ai.generateCommentary({}), { code: "interactive_quota_reserved", retryAt: time + 60_000 });
     assert.deepEqual(await ask(ai), { disposition: "answer", facts: ["score"] });
     time += 59_999;
     await assert.rejects(ai.moderateChat("Test"), { code: "local_minute_quota" });
@@ -135,7 +135,7 @@ test("local daily quota is shared and resets at midnight Pacific", async () => {
     });
     await ai.moderateChat("First");
     await ai.moderateChat("Second");
-    await assert.rejects(ai.generateCommentary({}), { code: "interactive_quota_reserved" });
+    await assert.rejects(ai.generateCommentary({}), { code: "interactive_quota_reserved", retryAt: time + 120_000 });
     await ai.moderateChat("Third");
     time += 60_000;
     await assert.rejects(ask(ai), { code: "local_daily_quota" });
@@ -154,7 +154,7 @@ test("a Gemini 429 parks all outbound requests until Retry-After expires", async
             return safe();
         }
     });
-    await assert.rejects(ai.moderateChat("Test"), { code: "provider_rate_limit", retryable: false });
+    await assert.rejects(ai.moderateChat("Test"), { code: "provider_rate_limit", retryable: false, retryAt: time + 12_000 });
     time += 11_999;
     await assert.rejects(ai.generateCommentary({}), { code: "provider_cooldown" });
     await assert.rejects(ask(ai), { code: "provider_cooldown" });

@@ -9,10 +9,11 @@ const SAFETY_REASONS = new Set(["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SP
 const MODERATION_CATEGORIES = ["none", "abuse", "harassment", "hate", "threat", "policy_evasion", "other"];
 
 export class AiRequestError extends Error {
-    constructor(code, retryable = false) {
+    constructor(code, retryable = false, retryAt) {
         super(code);
         this.code = code;
         this.retryable = retryable;
+        if (retryAt !== undefined) this.retryAt = retryAt;
     }
 }
 
@@ -33,6 +34,22 @@ function createQuota(perMinute, perDay, now) {
     let dailyCount = 0;
     let exhaustedDay;
     let cooldownUntil = 0;
+    let dayEndsAt;
+
+    function nextDay(time, day) {
+        if (dayEndsAt > time) return dayEndsAt;
+
+        // Find the Pacific date boundary even when the day is 23 or 25 hours long.
+        let low = time;
+        let high = time + 26 * 60 * MINUTE_MS;
+        while (high - low > 1) {
+            const mid = Math.floor((low + high) / 2);
+            if (PACIFIC_DATE.format(mid) === day) low = mid;
+            else high = mid;
+        }
+        dayEndsAt = high;
+        return high;
+    }
 
     return {
         take(background) {
@@ -43,14 +60,25 @@ function createQuota(perMinute, perDay, now) {
                 dailyCount = 0;
             }
 
-            if (day === exhaustedDay) throw new AiRequestError("provider_daily_quota");
-            if (time < cooldownUntil) throw new AiRequestError("provider_cooldown");
+            if (day === exhaustedDay) {
+                throw new AiRequestError("provider_daily_quota", false, Math.max(cooldownUntil, nextDay(time, day)));
+            }
+            if (time < cooldownUntil) throw new AiRequestError("provider_cooldown", false, cooldownUntil);
 
             while (recentRequests.length && recentRequests[0] <= time - MINUTE_MS) recentRequests.shift();
-            if (dailyCount >= perDay) throw new AiRequestError("local_daily_quota");
-            if (recentRequests.length >= perMinute) throw new AiRequestError("local_minute_quota");
-            if (background && (recentRequests.length >= backgroundMinuteLimit || dailyCount >= backgroundDayLimit)) {
-                throw new AiRequestError("interactive_quota_reserved");
+            if (dailyCount >= perDay) throw new AiRequestError("local_daily_quota", false, nextDay(time, day));
+            if (recentRequests.length >= perMinute) {
+                throw new AiRequestError("local_minute_quota", false, recentRequests[0] + MINUTE_MS);
+            }
+            if (background) {
+                if (backgroundMinuteLimit === 0 || backgroundDayLimit === 0) {
+                    throw new AiRequestError("interactive_quota_reserved", false, Infinity);
+                }
+                const minuteRetry = recentRequests.length >= backgroundMinuteLimit
+                    ? recentRequests[recentRequests.length - backgroundMinuteLimit] + MINUTE_MS : 0;
+                const dayRetry = dailyCount >= backgroundDayLimit ? nextDay(time, day) : 0;
+                const retryAt = Math.max(minuteRetry, dayRetry);
+                if (retryAt > time) throw new AiRequestError("interactive_quota_reserved", false, retryAt);
             }
 
             recentRequests.push(time);
@@ -59,8 +87,10 @@ function createQuota(perMinute, perDay, now) {
 
         pause(delay, daily = false) {
             const time = now();
-            if (daily) exhaustedDay = PACIFIC_DATE.format(time);
             cooldownUntil = Math.max(cooldownUntil, time + delay);
+            if (!daily) return cooldownUntil;
+            exhaustedDay = PACIFIC_DATE.format(time);
+            return Math.max(cooldownUntil, nextDay(time, exhaustedDay));
         }
     };
 }
@@ -147,12 +177,11 @@ export function createAiService({
                     const daily = details.some(item => Array.isArray(item?.violations) && item.violations.some(violation =>
                         /per[\s_-]*day|daily/i.test(`${violation?.quotaId} ${violation?.quotaMetric}`)
                     ));
-                    quota.pause(delay ?? (daily ? 0 : MINUTE_MS), daily);
-                    throw new AiRequestError(daily ? "provider_daily_quota" : "provider_rate_limit");
+                    const retryAt = quota.pause(delay ?? (daily ? 0 : MINUTE_MS), daily);
+                    throw new AiRequestError(daily ? "provider_daily_quota" : "provider_rate_limit", false, retryAt);
                 }
                 if (delay !== null) {
-                    quota.pause(delay);
-                    throw new AiRequestError("provider_cooldown");
+                    throw new AiRequestError("provider_cooldown", false, quota.pause(delay));
                 }
                 throw new AiRequestError(`provider_http_${response.status}`, response.status >= 500);
             }

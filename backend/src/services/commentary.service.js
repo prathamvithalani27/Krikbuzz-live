@@ -7,6 +7,8 @@ import { publishMatchUpdate } from "./match-updates.js";
 const MAX_ACTIVE = 2;
 const MAX_PENDING = 24;
 const MAX_CACHED_LINES = 128;
+const WARNING_INTERVAL_MS = 60_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export function describeDelivery(ball) {
     const batterRuns = `${ball.runs_batter} batter ${ball.runs_batter === 1 ? "run" : "runs"}`;
@@ -77,7 +79,7 @@ export function createCommentaryCache(ai, capacity = MAX_CACHED_LINES) {
     const lines = new Map();
     const inFlight = new Map();
 
-    return function getLine(ball) {
+    return function getLine(ball, { cacheOnly = false } = {}) {
         const delivery = {
             batter: ball.batter, bowler: ball.bowler, innings: ball.innings,
             over: ball.over_number, ballInOver: ball.ball_in_over,
@@ -93,6 +95,7 @@ export function createCommentaryCache(ai, capacity = MAX_CACHED_LINES) {
             return Promise.resolve(saved);
         }
         if (inFlight.has(key)) return inFlight.get(key);
+        if (cacheOnly) return null;
 
         const job = generateLine(ai, ball, delivery).then(line => {
             lines.set(key, line);
@@ -108,15 +111,31 @@ export function startCommentary(ai) {
     const getLine = createCommentaryCache(ai);
     const pending = new Map();
     const active = new Set();
-    let scheduled = false;
+    let scheduled;
+    let wakeup;
+    let wakeAt;
+    let resumeAt = 0;
+    let nextWarningAt = 0;
     let closed = false;
 
-    async function generateAndSave(ball) {
+    function warn(report) {
+        if (Date.now() < nextWarningAt) return;
+        nextWarningAt = Date.now() + WARNING_INTERVAL_MS;
+        report();
+    }
+
+    async function generateAndSave(key, ball, line) {
         let commentary;
         try {
-            commentary = await getLine(ball);
+            commentary = await line;
         } catch (error) {
-            logAiFailure("Commentary generation", error);
+            if (closed) return;
+            if (error instanceof AiRequestError && error.retryAt !== undefined) {
+                resumeAt = Math.max(resumeAt, error.retryAt);
+                if (pending.size < MAX_PENDING) pending.set(key, ball);
+                return;
+            }
+            warn(() => logAiFailure("Commentary generation", error));
             commentary = `Fallback: ${describeDelivery(ball)}`;
         }
 
@@ -133,23 +152,35 @@ export function startCommentary(ai) {
     }
 
     function drain() {
-        scheduled = false;
-        while (!closed && active.size < MAX_ACTIVE && pending.size > 0) {
-            const [key, ball] = pending.entries().next().value;
+        scheduled = undefined;
+        const cacheOnly = Date.now() < resumeAt;
+        for (const [key, ball] of pending) {
+            if (closed || active.size >= MAX_ACTIVE) break;
+            const line = getLine(ball, { cacheOnly });
+            if (!line) continue;
             pending.delete(key);
             active.add(key);
-            generateAndSave(ball).catch(() => console.warn("Failed to persist ball commentary"))
+            generateAndSave(key, ball, line).catch(() => warn(() => console.warn("Failed to persist ball commentary")))
                 .finally(() => {
                     active.delete(key);
                     schedule();
                 });
         }
+
+        if (pending.size && cacheOnly && Number.isFinite(resumeAt) && wakeAt !== resumeAt) {
+            clearTimeout(wakeup);
+            wakeAt = resumeAt;
+            wakeup = setTimeout(() => {
+                wakeAt = undefined;
+                schedule();
+            }, Math.min(MAX_TIMER_MS, Math.max(1, resumeAt - Date.now())));
+            wakeup.unref();
+        }
     }
 
     function schedule() {
-        if (closed || scheduled || pending.size === 0) return;
-        scheduled = true;
-        setImmediate(drain);
+        if (closed || scheduled || pending.size === 0 || active.size >= MAX_ACTIVE) return;
+        scheduled = setImmediate(drain);
     }
 
     function enqueue(ball) {
@@ -158,7 +189,7 @@ export function startCommentary(ai) {
 
         if (pending.size >= MAX_PENDING) {
             pending.delete(pending.keys().next().value);
-            console.warn("Commentary queue full. Dropped the oldest pending delivery.");
+            if (Date.now() >= resumeAt) warn(() => console.warn("Commentary queue full. Dropped the oldest pending delivery."));
         }
         pending.set(key, ball);
         schedule();
@@ -176,6 +207,8 @@ export function startCommentary(ai) {
 
     return () => {
         closed = true;
+        clearImmediate(scheduled);
+        clearTimeout(wakeup);
         pending.clear();
         ballEvents.off("committed", enqueue);
     };

@@ -59,8 +59,13 @@ export function AuthProvider({ children }) {
         }
     }, [expire, token]);
 
-    async function signIn(mode, body) {
-        const { token, user } = await api(`/auth/${mode}`, { body });
+    async function signIn(mode, body, signal) {
+        const { token, user } = await api(`/auth/${mode}`, { body, signal });
+        if (signal?.aborted) throw new DOMException("Authentication cancelled", "AbortError");
+        if (typeof token !== "string" || !token.trim() || !Number.isInteger(user?.id) ||
+            typeof user.name !== "string" || !["fan", "admin"].includes(user.role)) {
+            throw new Error("The match server returned an invalid session. Try signing in again.");
+        }
         setNotice("");
         setVerificationError("");
         setVerified({ token, user });

@@ -126,10 +126,13 @@ test("authentication gates fan actions, shows passwords on demand and restores a
     await expect(page.getByRole("button", { name: "Simulate next ball" })).toHaveCount(0);
 });
 
-test("signup validates input and creates a fan session", async ({ page }) => {
-    let submitted;
-    await mockMatch(page, { replies: { "POST /api/auth/signup": route => {
-        submitted = route.request().postDataJSON();
+test("signup validates input, submits once, and recovers from an error", async ({ page }) => {
+    const submitted = [];
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const sockets = await mockMatch(page, { replies: { "POST /api/auth/signup": route => {
+        submitted.push(route.request().postDataJSON());
+        if (submitted.length === 1) return route.fulfill({ status: 409, json: { message: "Email already registered" } });
         return route.fulfill({ status: 201, json: { token: "new-token", user } });
     } } });
     await page.goto("/signup");
@@ -137,11 +140,46 @@ test("signup validates input and creates a fan session", async ({ page }) => {
     await page.getByLabel("Email").fill("newfan@example.test");
     await page.getByLabel("Password", { exact: true }).fill("short");
     await page.getByRole("button", { name: "Create account" }).click();
-    expect(submitted).toBeUndefined();
+    expect(submitted).toHaveLength(0);
     await page.getByLabel("Password", { exact: true }).fill("valid-passphrase");
+    await page.locator("form").evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+    await expect(page.getByRole("alert")).toContainText("Email already registered");
+    expect(submitted).toHaveLength(1);
+    expect(sockets).toHaveLength(0);
+    await page.getByLabel("Email").fill("different@example.test");
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-    expect(submitted).toEqual({ name: "Jules Fan", email: "newfan@example.test", password: "valid-passphrase" });
+    await expect(page.getByLabel("Connection Live")).toBeVisible();
+    expect(sockets).toHaveLength(1);
+    expect(submitted).toEqual([
+        { name: "Jules Fan", email: "newfan@example.test", password: "valid-passphrase" },
+        { name: "Jules Fan", email: "different@example.test", password: "valid-passphrase" }
+    ]);
+    expect(errors).toEqual([]);
+});
+
+test("a stalled signup times out and makes the form usable again", async ({ page }) => {
+    const pending = Promise.withResolvers();
+    const submitted = Promise.withResolvers();
+    await mockMatch(page, { replies: { "POST /api/auth/signup": async route => {
+        submitted.resolve();
+        await pending.promise;
+        await route.abort().catch(() => {});
+    } } });
+    await page.clock.install();
+    await page.goto("/signup");
+    await page.getByLabel("Display name").fill("Jules Fan");
+    await page.getByLabel("Email").fill("newfan@example.test");
+    await page.getByLabel("Password", { exact: true }).fill("valid-passphrase");
+    try {
+        await page.getByRole("button", { name: "Create account" }).click();
+        await submitted.promise;
+        await page.clock.fastForward(30_000);
+        await expect(page.getByRole("alert")).toContainText("request timed out");
+        await expect(page.getByRole("button", { name: "Create account" })).toBeEnabled();
+    } finally {
+        pending.resolve();
+    }
 });
 
 test("predictions use the observed cycle and reflect conflicts, locking and settlement", async ({ page }) => {

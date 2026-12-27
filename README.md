@@ -134,7 +134,7 @@ npm.cmd run build
 
 Backend tests apply production migrations to PGlite and mock Gemini. Playwright exercises the browser with mocked APIs and WebSocket traffic. It uses installed Edge on Windows when available. On other systems install Chromium with `npx playwright install chromium` from `frontend`, or set `PLAYWRIGHT_CHANNEL` for an installed browser.
 
-The latest regression run passed 47 backend and 10 Playwright tests, and the Vite production build succeeded. In the production browser connected to Supabase and Gemini, Ask returned the exact PostgreSQL wicket count and refused an unrelated question. During a Gemini HTTP 503, the browser displayed the temporary-unavailable message.
+The latest regression run passed 48 backend tests and 11 Playwright tests, and the Vite production build succeeded. In the production browser connected to Supabase and Gemini, Ask returned the exact PostgreSQL wicket count and refused an unrelated question. During a Gemini HTTP 503, the browser displayed the temporary-unavailable message.
 
 The live admin walkthrough passed against Supabase. The dedicated admin signed in, triggered delivery #106, and saw it on the admin dashboard. Two independent fan dashboards received identical WebSocket messages and rendered the same delivery.
 

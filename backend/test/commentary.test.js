@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
+import pool from "../src/config/db.js";
 import { demoDeliveries } from "../src/data/demo.deliveries.js";
-import { AiRequestError } from "../src/services/ai.service.js";
-import { createCommentaryCache } from "../src/services/commentary.service.js";
+import { AiRequestError, createAiService } from "../src/services/ai.service.js";
+import { ballEvents } from "../src/services/ball.service.js";
+import { createCommentaryCache, startCommentary } from "../src/services/commentary.service.js";
+import { matchUpdates } from "../src/services/match-updates.js";
 
 const firstBall = {
     id: 5, match_id: "demo", cycle_id: 1, seq: 1, created_at: "2026-12-27T00:00:00Z",
@@ -74,4 +78,54 @@ test("provider failures and ungrounded commentary are not cached", async () => {
     assert.equal(await getLine(firstBall), line);
     assert.equal(await getLine(firstBall), line);
     assert.equal(calls, 3);
+});
+
+test("the commentary worker pauses quota misses, serves cache hits and resumes after the window", { timeout: 6_000 }, async t => {
+    let clockOffset = -60_000 + 1_500;
+    let calls = 0;
+    let admissions = 0;
+    const paused = Promise.withResolvers();
+    const warnings = t.mock.method(console, "warn", () => {});
+    t.mock.method(pool, "query", async (sql, params) => ({ rows: params ? [{ seq: params[1] }] : [] }));
+    const ai = createAiService({ apiKey: "mock", requestsPerMinute: 2, requestsPerDay: 20,
+        now: () => Date.now() + clockOffset,
+        fetchImpl: async () => {
+            calls++;
+            return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ line }) }] } }] });
+        }
+    });
+    const stop = startCommentary({
+        async generateCommentary(delivery) {
+            admissions++;
+            try {
+                return await ai.generateCommentary(delivery);
+            } catch (error) {
+                paused.resolve(error.code);
+                throw error;
+            }
+        }
+    });
+    t.after(stop);
+    const signal = AbortSignal.timeout(5_000);
+    const emitBall = ball => ballEvents.emit("committed", { ...ball, commentary: null });
+    const first = once(matchUpdates, "update", { signal });
+    emitBall(firstBall);
+    assert.equal((await first)[0].seq, 1);
+
+    clockOffset = 0;
+    emitBall({ ...firstBall, seq: 2, ball_in_over: 2 });
+    assert.equal(await paused.promise, "interactive_quota_reserved");
+
+    const cached = once(matchUpdates, "update", { signal });
+    emitBall({ ...firstBall, cycle_id: 2, seq: 3 });
+    assert.deepEqual((await cached)[0], { type: "commentary", matchId: "demo", seq: 3, commentary: line });
+    assert.equal(calls, 1);
+    assert.equal(admissions, 2);
+
+    const [resumed] = await once(matchUpdates, "update", { signal });
+    assert.equal(resumed.seq, 2);
+    assert.equal(resumed.commentary, line);
+    assert.equal(calls, 2);
+    assert.equal(admissions, 3);
+    assert.equal(warnings.mock.callCount(), 0);
 });

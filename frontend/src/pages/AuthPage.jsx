@@ -1,8 +1,10 @@
 import { ArrowLeft, Eye, EyeOff, KeyRound } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
 import { Notice } from "../components/ui.jsx";
+
+const AUTH_TIMEOUT_MS = 30_000;
 
 export function AuthPage({ mode }) {
     const signup = mode === "signup";
@@ -13,24 +15,48 @@ export function AuthPage({ mode }) {
     const [visible, setVisible] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+    const submission = useRef(null);
+
+    useEffect(() => () => {
+        const controller = submission.current;
+        submission.current = null;
+        controller?.abort();
+    }, []);
 
     async function submit(event) {
         event.preventDefault();
+        if (submission.current) return;
         const data = new FormData(event.currentTarget);
         const name = data.get("name")?.trim();
         const password = data.get("password");
         if (signup && !name) return setError("Enter a display name.");
         if (new TextEncoder().encode(password).length > 72) return setError("The password is too long.");
 
+        const controller = new AbortController();
+        submission.current = controller;
+        let timedOut = false;
+        const timeout = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, AUTH_TIMEOUT_MS);
         setBusy(true);
         setError("");
         try {
-            await signIn(mode, { ...(signup ? { name } : {}), email: data.get("email").trim(), password });
-            navigate(from, { replace: true });
+            await signIn(mode, { ...(signup ? { name } : {}), email: data.get("email").trim(), password }, controller.signal);
+            if (!controller.signal.aborted) navigate(from, { replace: true });
         } catch (error) {
-            setError(error.message);
+            if (submission.current === controller) {
+                const timeoutMessage = signup
+                    ? "The request timed out. Try signing in before creating another account."
+                    : "The request timed out. Try signing in again.";
+                setError(timedOut ? timeoutMessage : error.message);
+            }
         } finally {
-            setBusy(false);
+            clearTimeout(timeout);
+            if (submission.current === controller) {
+                submission.current = null;
+                setBusy(false);
+            }
         }
     }
 
